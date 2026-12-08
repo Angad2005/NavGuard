@@ -12,6 +12,7 @@ process.env.JWT_SECRET = JWT_SECRET;
 
 const {
   createToken,
+  getJwtSecret,
   requireAuth,
   setAuthCookies,
   clearAuthCookies
@@ -161,5 +162,23 @@ test('authentication accepts only valid, unexpired NavGuard HS256 bearer tokens'
   } finally {
     User.findById = originalFindById;
     delete process.env.JWT_SECRET;
+  }
+});
+
+test('local JWT secret is generated as a stable alphanumeric value for this process', () => {
+  const originalSecret = process.env.JWT_SECRET;
+  const originalNodeEnv = process.env.NODE_ENV;
+  delete process.env.JWT_SECRET;
+  delete process.env.NODE_ENV;
+
+  try {
+    const secret = getJwtSecret();
+    assert.match(secret, /^[a-f0-9]{96}$/);
+    assert.equal(getJwtSecret(), secret);
+  } finally {
+    if (originalSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = originalSecret;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
   }
 });

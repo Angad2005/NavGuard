@@ -4,7 +4,6 @@ node_modules/
 .env*
 !.env.example
 !.env.*.example
-/.jwt-secret
 *.log
 coverage/
 .DS_Store

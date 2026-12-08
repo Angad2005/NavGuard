@@ -1,9 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const fs = require('fs');
 const jwt = require('jsonwebtoken');
-const path = require('path');
 const User = require('./models/User');
 
 const TOKEN_TTL = '1d';
@@ -11,7 +9,7 @@ const JWT_ISSUER = 'naviguard-api';
 const JWT_AUDIENCE = 'naviguard-app';
 const SESSION_COOKIE = 'naviguard_session';
 const CSRF_COOKIE = 'naviguard_csrf';
-const LOCAL_SECRET_PATH = path.resolve(__dirname, '..', '..', '.jwt-secret');
+let localJwtSecret;
 
 function getCookie(req, name) {
   const prefix = `${name}=`;
@@ -52,33 +50,8 @@ function getJwtSecret() {
     throw new Error('Set JWT_SECRET to a stable secret of at least 32 bytes before starting in production.');
   }
 
-  try {
-    const existingSecret = fs.readFileSync(LOCAL_SECRET_PATH, 'utf8').trim();
-    if (Buffer.byteLength(existingSecret, 'utf8') < 32) {
-      throw new Error(`The local JWT secret at ${LOCAL_SECRET_PATH} is invalid. Remove that file and restart to generate a new one.`);
-    }
-    return existingSecret;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-
-  const generatedSecret = crypto.randomBytes(48).toString('base64url');
-  try {
-    const descriptor = fs.openSync(LOCAL_SECRET_PATH, 'wx', 0o600);
-    try {
-      fs.writeFileSync(descriptor, `${generatedSecret}\n`, 'utf8');
-    } finally {
-      fs.closeSync(descriptor);
-    }
-    return generatedSecret;
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const existingSecret = fs.readFileSync(LOCAL_SECRET_PATH, 'utf8').trim();
-    if (Buffer.byteLength(existingSecret, 'utf8') < 32) {
-      throw new Error(`The local JWT secret at ${LOCAL_SECRET_PATH} is invalid.`);
-    }
-    return existingSecret;
-  }
+  localJwtSecret ||= crypto.randomBytes(48).toString('hex');
+  return localJwtSecret;
 }
 
 function createToken(user) {

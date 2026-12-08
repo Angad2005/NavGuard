@@ -65,9 +65,9 @@ cp .env.example .env
 # Start a local MongoDB service, or set MONGODB_URI to your MongoDB Atlas URI.
 # Keep MongoDB's data directory on persistent storage; NavGuard requires MongoDB
 # and will not start if it cannot connect.
-# For local development, NavGuard creates and saves a private signing key in
-# .jwt-secret the first time it starts. In production, set JWT_SECRET to a
-# stable random value of at least 32 bytes (for example, `openssl rand -base64 48`).
+# For local development, NavGuard generates a random signing secret in memory.
+# It changes on restart; set JWT_SECRET to a stable value of at least 32 bytes
+# in production (Render generates and persists one through render.yaml).
 
 # 3. Build the React frontend
 npm run build
