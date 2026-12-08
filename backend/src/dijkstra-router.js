@@ -22,6 +22,7 @@ const OSM_GRAPH_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHED_OSM_GRAPHS = 2;
 const osmGraphCache = new Map();
 const osmGraphLoads = new Map();
+const { isPointInIndia, isRouteWithinIndia } = require('./india-geofence');
 
 const ROAD_TYPES = [
   'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified',
@@ -714,7 +715,7 @@ function routesAreEquivalent(first, second) {
 
 function mergeRouteCandidates(routeGroups, hazards, limit) {
   const routes = routeGroups.flat()
-    .filter((route) => route && route.geometry && !routeTouchesHazard(route, hazards))
+    .filter((route) => route && route.geometry && isRouteWithinIndia(route) && !routeTouchesHazard(route, hazards))
     .sort((a, b) => a.duration - b.duration);
   const uniqueRoutes = [];
 
@@ -802,17 +803,17 @@ async function calculateOsrmRoutes(start, end, hazards, limit, { allowDetours = 
   if (affectedHazards.length === 0) return safeRoutes;
 
   const detourPlans = createDetourSidePlans(affectedHazards.length);
+  const offsetPlans = createDetourOffsetPlans(affectedHazards.length);
   let combinedRoutes = safeRoutes;
-  for (let index = 0; index < detourPlans.length; index += 2) {
-    const batch = detourPlans.slice(index, index + 2);
-    const results = await Promise.all(batch.map(async (sides) => {
-      const waypoints = createHazardDetourWaypoints(unsafeRoute, affectedHazards, sides);
+  for (const offsetsMeters of offsetPlans) {
+    const results = await Promise.all(detourPlans.map(async (sides) => {
+      const waypoints = createHazardDetourWaypoints(unsafeRoute, affectedHazards, sides, offsetsMeters);
       if (waypoints.length !== affectedHazards.length * 2) return [];
       try {
         return await requestOsrmRoutes(start, end, waypoints);
       } catch (_error) {
         // A particular set of forced waypoints may not connect to the road
-        // network. Continue with the other side of the hazard instead.
+        // network. Continue with the other side or a different hazard offset.
         return [];
       }
     }));
@@ -875,6 +876,7 @@ async function requestOsrmRoutes(start, end, waypoints = []) {
 function filterSafeRoutes(routes, hazards, limit) {
   return routes
     .filter((route) => route.geometry && route.geometry.type === 'LineString')
+    .filter(isRouteWithinIndia)
     .filter((route) => !routeTouchesHazard(route, hazards))
     .sort((a, b) => a.duration - b.duration)
     .slice(0, limit);
@@ -956,7 +958,7 @@ function offsetPointMeters(point, eastMeters, northMeters) {
   };
 }
 
-function createHazardDetourWaypoints(route, affectedHazards, sides) {
+function createHazardDetourWaypoints(route, affectedHazards, sides, offsetsMeters) {
   const coordinates = route.geometry.coordinates || [];
   const points = coordinates
     .filter((coordinate) => Array.isArray(coordinate) && coordinate.length >= 2)
@@ -967,14 +969,14 @@ function createHazardDetourWaypoints(route, affectedHazards, sides) {
   const totalDistance = points.slice(1).reduce((total, point, index) => (
     total + distanceMeters(points[index], point)
   ), 0);
-  const lateralOffset = 250;
-  const longitudinalOffset = 250;
+
   const waypoints = [];
 
   for (let index = 0; index < affectedHazards.length; index += 1) {
+    const offsetMeters = Array.isArray(offsetsMeters) ? offsetsMeters[index] : offsetsMeters;
     const alongRoute = affectedHazards[index].projection.alongRoute;
-    const beforeDistance = Math.max(0, alongRoute - longitudinalOffset);
-    const afterDistance = Math.min(totalDistance, alongRoute + longitudinalOffset);
+    const beforeDistance = Math.max(0, alongRoute - offsetMeters);
+    const afterDistance = Math.min(totalDistance, alongRoute + offsetMeters);
     const tangentStart = pointAtRouteDistance(points, Math.max(0, alongRoute - 25));
     const tangentEnd = pointAtRouteDistance(points, Math.min(totalDistance, alongRoute + 25));
     const latitudeScale = 111320;
@@ -985,14 +987,26 @@ function createHazardDetourWaypoints(route, affectedHazards, sides) {
     if (tangentLength === 0) return [];
 
     const side = sides[index];
-    const normalEast = (-north / tangentLength) * side * lateralOffset;
-    const normalNorth = (east / tangentLength) * side * lateralOffset;
+    const normalEast = (-north / tangentLength) * side * offsetMeters;
+    const normalNorth = (east / tangentLength) * side * offsetMeters;
     const before = offsetPointMeters(pointAtRouteDistance(points, beforeDistance), normalEast, normalNorth);
     const after = offsetPointMeters(pointAtRouteDistance(points, afterDistance), normalEast, normalNorth);
     waypoints.push(before, after);
   }
 
   return waypoints;
+}
+
+function createDetourOffsetPlans(hazardCount) {
+  const baseline = Array(hazardCount).fill(250);
+  const plans = [baseline];
+  const maxAdjustedHazards = Math.min(hazardCount, 3);
+  for (let index = 0; index < maxAdjustedHazards; index += 1) {
+    const widerPlan = baseline.slice();
+    widerPlan[index] = 500;
+    plans.push(widerPlan);
+  }
+  return plans;
 }
 
 function createDetourSidePlans(hazardCount) {
@@ -1019,6 +1033,102 @@ async function tryOsrmHazardDetour(start, end, hazards, limit, baseRoutes) {
   }
 }
 
+function annotateHazardExposure(route, hazards) {
+  const hits = hazards.filter((hazard) => routeTouchesHazard(route, [hazard])).length;
+  return {
+    ...route,
+    hazardExposure: hits > 0,
+    hazardCount: hits,
+    hazardDetour: false
+  };
+}
+
+// Last-resort routing: when no fully hazard-free path exists, return the
+// candidates that touch the fewest hazards instead of failing outright. Each
+// route is flagged with hazardExposure/hazardCount so the client can warn the
+// driver instead of silently navigating through a reported obstacle.
+async function relaxedHazardRoutes(start, end, hazards, limit) {
+  const candidates = [];
+
+  if (ROUTING_ENGINE !== 'dijkstra') {
+    try {
+      const osrmRoutes = await requestOsrmRoutes(start, end);
+      candidates.push(...osrmRoutes.filter((route) => (
+        route.geometry && isRouteWithinIndia(route)
+      )));
+    } catch (_error) {
+      // OSRM unavailable; the local graph below may still produce candidates.
+    }
+  }
+
+  try {
+    const graph = await loadOsmGraph(start, end);
+    if (graph.nodes.size > 0) {
+      const startNode = nearestNode(graph, start);
+      const endNode = nearestNode(graph, end);
+      if (startNode && endNode
+        && startNode.distance <= MAX_SNAP_DISTANCE_METERS
+        && endNode.distance <= MAX_SNAP_DISTANCE_METERS) {
+        const graphPaths = kShortestPaths(graph, startNode.id, endNode.id, [], Math.max(limit * 3, limit));
+        for (const edges of graphPaths) {
+          candidates.push(routeFromEdges(edges, start, end, startNode.point, endNode.point));
+        }
+      }
+    }
+  } catch (_error) {
+    // Local graph unavailable for this area; rely on whatever OSRM returned.
+  }
+
+  const annotated = candidates
+    .filter((route) => route && route.geometry && route.geometry.type === 'LineString' && isRouteWithinIndia(route))
+    .map((route) => annotateHazardExposure(route, hazards))
+    .sort((a, b) => (a.hazardCount - b.hazardCount) || (a.duration - b.duration));
+
+  const uniqueRoutes = [];
+  for (const route of annotated) {
+    if (uniqueRoutes.some((candidate) => routesAreEquivalent(candidate, route))) continue;
+    uniqueRoutes.push(route);
+    if (uniqueRoutes.length >= limit) break;
+  }
+  return uniqueRoutes;
+}
+
+async function calculateRoutesWithFallback(start, end, hazards, limit = 3) {
+  const safeHazards = normalizeHazards(hazards);
+  let safeRoutes = [];
+  let safeError = null;
+  try {
+    safeRoutes = await calculateDijkstraRoutes(start, end, hazards, limit);
+  } catch (error) {
+    safeError = error;
+  }
+
+  // Gather hazard-ignoring candidates as well. When hazards exist this gives
+  // the driver the longer "impractical" corridors as explicit alternatives
+  // instead of a dead end; the local graph is cached, so this is cheap.
+  const relaxed = safeHazards.length > 0
+    ? await relaxedHazardRoutes(start, end, safeHazards, limit).catch(() => [])
+    : [];
+
+  if (safeRoutes.length === 0) {
+    if (relaxed.length > 0) return relaxed;
+    if (safeError) throw safeError;
+    return relaxed;
+  }
+  if (safeHazards.length === 0) return safeRoutes;
+
+  // Append relaxed alternatives that are not already represented by a safe
+  // route, so recomputing shows every usable corridor — safe detours first,
+  // then longer routes that cross reported hazards (flagged hazardExposure).
+  const extras = [];
+  for (const route of relaxed) {
+    if (safeRoutes.some((safe) => routesAreEquivalent(safe, route))) continue;
+    extras.push(route);
+    if (extras.length >= limit) break;
+  }
+  return [...safeRoutes, ...extras];
+}
+
 async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
   if (!isValidPoint(start) || !isValidPoint(end)) {
     throw new TypeError('Start and end must contain valid latitude/longitude coordinates.');
@@ -1026,8 +1136,52 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
 
   const safeStart = { lat: Number(start.lat), lng: Number(start.lng) };
   const safeEnd = { lat: Number(end.lat), lng: Number(end.lng) };
+  if (!isPointInIndia(safeStart) || !isPointInIndia(safeEnd)) {
+    const error = new RangeError('NavGuard only supports navigation within India.');
+    error.status = 400;
+    throw error;
+  }
   const safeHazards = normalizeHazards(hazards);
   const routeLimit = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 5)) : 3;
+
+  let graph = null;
+  let startNode = null;
+  let endNode = null;
+  let detourNeededCache = null;
+
+  // A returned route counts as a detour when the fastest route ignoring
+  // hazards would itself have crossed a reported hazard. Computed lazily so
+  // the extra unconstrained path search only runs when hazards exist.
+  async function isDetourNeeded() {
+    if (detourNeededCache !== null) return detourNeededCache;
+    if (safeHazards.length === 0) {
+      detourNeededCache = false;
+      return false;
+    }
+
+    let fastestUnconstrained = null;
+    if (primaryOsrmRoutes && primaryOsrmRoutes.length > 0) {
+      fastestUnconstrained = primaryOsrmRoutes
+        .slice()
+        .sort((a, b) => a.duration - b.duration)[0];
+    } else if (graph && startNode && endNode) {
+      const unconstrained = kShortestPaths(graph, startNode.id, endNode.id, [], 1);
+      if (unconstrained.length > 0) {
+        fastestUnconstrained = routeFromEdges(
+          unconstrained[0], safeStart, safeEnd, startNode.point, endNode.point
+        );
+      }
+    }
+    detourNeededCache = fastestUnconstrained
+      ? routeTouchesHazard(fastestUnconstrained, safeHazards)
+      : true;
+    return detourNeededCache;
+  }
+
+  function markDetourRoutes(routes, detourNeeded) {
+    for (const route of routes) route.hazardDetour = detourNeeded === true;
+    return routes;
+  }
 
   // Use OSRM first. The local graph is a fallback when OSRM cannot provide a
   // safe route, rather than a required second source for every request.
@@ -1055,7 +1209,9 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
       );
       // OSRM's safe routes are already usable. Avoid the slower Overpass graph
       // request just to fill comparison cards with extra alternatives.
-      if (safeOsrmRoutes.length > 0) return safeOsrmRoutes;
+      if (safeOsrmRoutes.length > 0) {
+        return markDetourRoutes(safeOsrmRoutes, await isDetourNeeded());
+      }
     } catch (error) {
       // Fall through to the local graph so a temporary OSRM outage does not
       // make navigation unusable.
@@ -1067,10 +1223,11 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
   // detours before downloading and rebuilding the local road graph.
   if (safeHazards.length > 0 && primaryOsrmRoutes) {
     const detouredRoutes = await getOsrmDetourRoutes();
-    if (detouredRoutes.length > 0) return detouredRoutes;
+    if (detouredRoutes.length > 0) {
+      return markDetourRoutes(detouredRoutes, await isDetourNeeded());
+    }
   }
 
-  let graph;
   try {
     graph = await loadOsmGraph(safeStart, safeEnd);
   } catch (error) {
@@ -1081,13 +1238,18 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
           allowDetours: true,
           baseRoutes: primaryOsrmRoutes
         });
-      return mergeRouteCandidates([safeOsrmRoutes, osrmRoutes], safeHazards, routeLimit);
+      return markDetourRoutes(
+        mergeRouteCandidates([safeOsrmRoutes, osrmRoutes], safeHazards, routeLimit),
+        await isDetourNeeded()
+      );
     }
     const detouredRoutes = await getOsrmDetourRoutes();
     const fallbackRoutes = mergeRouteCandidates(
       [safeOsrmRoutes, detouredRoutes], safeHazards, routeLimit
     );
-    if (fallbackRoutes.length > 0) return fallbackRoutes;
+    if (fallbackRoutes.length > 0) {
+      return markDetourRoutes(fallbackRoutes, await isDetourNeeded());
+    }
     throw error;
   }
 
@@ -1096,20 +1258,24 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
     const fallbackRoutes = mergeRouteCandidates(
       [safeOsrmRoutes, detouredRoutes], safeHazards, routeLimit
     );
-    if (fallbackRoutes.length > 0) return fallbackRoutes;
+    if (fallbackRoutes.length > 0) {
+      return markDetourRoutes(fallbackRoutes, await isDetourNeeded());
+    }
     const error = new Error('No drivable OpenStreetMap roads were found in the selected area.');
     error.status = 404;
     throw error;
   }
 
-  const startNode = nearestNode(graph, safeStart);
-  const endNode = nearestNode(graph, safeEnd);
+  startNode = nearestNode(graph, safeStart);
+  endNode = nearestNode(graph, safeEnd);
   if (!startNode || !endNode) {
     const detouredRoutes = await getOsrmDetourRoutes();
     const fallbackRoutes = mergeRouteCandidates(
       [safeOsrmRoutes, detouredRoutes], safeHazards, routeLimit
     );
-    if (fallbackRoutes.length > 0) return fallbackRoutes;
+    if (fallbackRoutes.length > 0) {
+      return markDetourRoutes(fallbackRoutes, await isDetourNeeded());
+    }
     const error = new Error('No mapped drivable roads were found near the selected points.');
     error.status = 404;
     throw error;
@@ -1119,7 +1285,9 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
     const fallbackRoutes = mergeRouteCandidates(
       [safeOsrmRoutes, detouredRoutes], safeHazards, routeLimit
     );
-    if (fallbackRoutes.length > 0) return fallbackRoutes;
+    if (fallbackRoutes.length > 0) {
+      return markDetourRoutes(fallbackRoutes, await isDetourNeeded());
+    }
     const error = new Error(
       `The start or destination is too far from a mapped road (maximum snap distance: ${MAX_SNAP_DISTANCE_METERS} m).`
     );
@@ -1137,16 +1305,22 @@ async function calculateDijkstraRoutes(start, end, hazards, limit = 3) {
   const localAndOsrmRoutes = mergeRouteCandidates(
     [safeOsrmRoutes, localRoutes], safeHazards, routeLimit
   );
-  if (localAndOsrmRoutes.length >= routeLimit) return localAndOsrmRoutes;
+  if (localAndOsrmRoutes.length >= routeLimit) {
+    return markDetourRoutes(localAndOsrmRoutes, await isDetourNeeded());
+  }
 
   const detouredRoutes = await getOsrmDetourRoutes();
-  return mergeRouteCandidates(
-    [localAndOsrmRoutes, detouredRoutes], safeHazards, routeLimit
+  return markDetourRoutes(
+    mergeRouteCandidates(
+      [localAndOsrmRoutes, detouredRoutes], safeHazards, routeLimit
+    ),
+    await isDetourNeeded()
   );
 }
 
 module.exports = {
   calculateDijkstraRoutes,
+  calculateRoutesWithFallback,
   distanceMeters,
   distanceToSegmentMeters
 };

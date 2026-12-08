@@ -8,11 +8,11 @@ import { App } from './App';
 import './styles/index.css';
 
 function AppEntry() {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionError } = useAuth();
   if (loading) {
     return <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center">Restoring your secure session...</div>;
   }
-  if (!user) return <AuthPage />;
+  if (!user) return <AuthPage sessionError={sessionError} />;
   return (
     <HazardProvider>
       <App />

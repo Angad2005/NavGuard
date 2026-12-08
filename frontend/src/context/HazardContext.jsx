@@ -63,7 +63,9 @@ export function HazardProvider({ children, onToast }) {
     setActiveTab(tab);
     try {
       sessionStorage.setItem('rp_session_tab', tab);
-    } catch {}
+    } catch (error) {
+      console.warn('Could not save the selected NaviGuard tab for this session:', error);
+    }
   };
 
   const createHazard = async (hazardData, imageFile = null) => {
@@ -90,6 +92,16 @@ export function HazardProvider({ children, onToast }) {
     const status = getHazardStatus(created);
     handleSetActiveTab(status);
     return created;
+  };
+
+  const clearHazards = async () => {
+    const response = await apiFetch('/api/hazards', { method: 'DELETE' });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.error || 'Could not clear hazards');
+    }
+    setHazards([]);
+    return payload.data;
   };
 
   const deleteHazard = async (id) => {
@@ -144,6 +156,7 @@ export function HazardProvider({ children, onToast }) {
         stats,
         fetchHazards,
         createHazard,
+        clearHazards,
         deleteHazard,
         confirmHazard
       }}

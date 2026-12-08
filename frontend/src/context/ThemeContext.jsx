@@ -12,7 +12,9 @@ export function ThemeProvider({ children }) {
     root.classList.add('dark');
     try {
       localStorage.setItem('naviguard_theme', 'dark');
-    } catch {}
+    } catch (error) {
+      console.warn('Could not save the NaviGuard theme preference:', error);
+    }
   }, []);
 
   return (

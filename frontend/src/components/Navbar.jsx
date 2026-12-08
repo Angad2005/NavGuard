@@ -12,7 +12,7 @@ import {
 import { playSound } from '../utils/audio';
 import { useAuth } from '../context/AuthContext';
 
-export function Navbar({ onOpenReport, onSelectTab, onOpenNavAI, weatherData }) {
+export function Navbar({ onOpenReport, onSelectTab, onOpenNavAI, weatherData, onToast }) {
   const { stats } = useHazards();
   const { user, logout } = useAuth();
 
@@ -129,7 +129,12 @@ export function Navbar({ onOpenReport, onSelectTab, onOpenNavAI, weatherData }) 
           </button>
           <button
             type="button"
-            onClick={logout}
+            onClick={() => {
+              logout().catch((error) => {
+                console.error('Could not sign out of NaviGuard:', error);
+                onToast?.(error.message || 'Could not sign out. Please try again.', 'error');
+              });
+            }}
             className="inline-flex items-center gap-1.5 rounded-2xl border border-white/10 bg-white/5 px-2.5 py-2 text-xs font-bold text-slate-300 transition hover:bg-rose-500/15 hover:text-rose-300"
             title={`Sign out${user?.username ? ` (${user.username})` : ''}`}
             aria-label="Sign out"

@@ -59,6 +59,7 @@ const SAFE_HAVEN_TYPES = [
 ];
 
 export function SidebarDock({
+  navAiApiKey,
   activeTab,
   setActiveTab,
   isCollapsed,
@@ -119,11 +120,12 @@ export function SidebarDock({
   onToast,
   onOpenNavAIModal
 }) {
-  const { hazards, stats, deleteHazard, confirmHazard } = useHazards();
+  const { hazards, stats, deleteHazard, clearHazards, confirmHazard } = useHazards();
   const [hazardSearch, setHazardSearch] = useState('');
   const [hazardCategory, setHazardCategory] = useState('All');
   const [selectedPhoto, setSelectedPhoto] = useState(null);
   const [copiedGps, setCopiedGps] = useState(false);
+  const [clearingHazards, setClearingHazards] = useState(false);
   const originImageRef = useRef(null);
   const destinationImageRef = useRef(null);
 
@@ -149,6 +151,21 @@ export function SidebarDock({
       if (onToast) onToast(`Resolved: "${title}"`, 'success');
     } catch (err) {
       if (onToast) onToast(err.message || 'Could not delete hazard', 'error');
+    }
+  };
+
+  const handleClearAllHazards = async () => {
+    if (hazards.length === 0 || clearingHazards) return;
+    if (!window.confirm(`Clear all ${hazards.length} reported hazard${hazards.length === 1 ? '' : 's'}? Routes will no longer avoid them.`)) return;
+    setClearingHazards(true);
+    try {
+      await clearHazards();
+      playSound('success');
+      if (onToast) onToast('All hazards cleared.', 'success');
+    } catch (err) {
+      if (onToast) onToast(err.message || 'Could not clear hazards', 'error');
+    } finally {
+      setClearingHazards(false);
     }
   };
 
@@ -621,6 +638,7 @@ export function SidebarDock({
                       {routeResults.map((route, idx) => {
                         const isSelected = idx === selectedRouteIndex;
                         const isDetour = route.hazardDetour === true;
+                        const isExposure = route.hazardExposure === true;
 
                         return (
                           <div
@@ -638,12 +656,14 @@ export function SidebarDock({
                             <div className="flex items-center gap-2.5">
                               <div
                                 className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold ${
-                                  isDetour
-                                    ? 'bg-emerald-500/20 text-emerald-400'
-                                    : 'bg-blue-500/20 text-blue-400'
+                                  isExposure
+                                    ? 'bg-rose-500/20 text-rose-400'
+                                    : isDetour
+                                      ? 'bg-emerald-500/20 text-emerald-400'
+                                      : 'bg-blue-500/20 text-blue-400'
                                 }`}
                               >
-                                {isDetour ? <ShieldCheck className="w-5 h-5" /> : <Navigation className="w-5 h-5" />}
+                                {isExposure ? <AlertTriangle className="w-5 h-5" /> : isDetour ? <ShieldCheck className="w-5 h-5" /> : <Navigation className="w-5 h-5" />}
                               </div>
 
                               <div>
@@ -655,19 +675,25 @@ export function SidebarDock({
                                   </span>
                                 </div>
                                 <p className="text-[11px] text-slate-400">
-                                  {isDetour ? 'Safe Detour avoiding hazards' : 'Fastest direct corridor'}
+                                  {isExposure
+                                    ? `Crosses ${route.hazardCount || 'reported'} hazard${(route.hazardCount || 0) === 1 ? '' : 's'} — no fully safe route exists`
+                                    : isDetour
+                                      ? 'Safe Detour avoiding hazards'
+                                      : 'Fastest direct corridor'}
                                 </p>
                               </div>
                             </div>
 
                             <span
                               className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                isDetour
-                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                                  : 'bg-blue-500/20 text-blue-400 border border-blue-500/40'
+                                isExposure
+                                  ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                                  : isDetour
+                                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                                    : 'bg-blue-500/20 text-blue-400 border border-blue-500/40'
                               }`}
                             >
-                              {isDetour ? 'SAFE DETOUR' : 'FASTEST'}
+                              {isExposure ? '⚠ HAZARD' : isDetour ? 'SAFE DETOUR' : 'FASTEST'}
                             </span>
                           </div>
                         );
@@ -793,6 +819,23 @@ export function SidebarDock({
                       <div className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Resolved</div>
                     </div>
                   </div>
+
+                  {/* Clear All Hazards */}
+                  {hazards.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAllHazards}
+                      disabled={clearingHazards}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] font-bold transition-all disabled:opacity-50"
+                    >
+                      {clearingHazards ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{clearingHazards ? 'Clearing...' : `Clear all hazards (${hazards.length})`}</span>
+                    </button>
+                  )}
 
                   {/* Search and Category Filter */}
                   <div className="space-y-2">
@@ -1052,6 +1095,7 @@ export function SidebarDock({
               {/* TAB 5: NAVAI ROUTE COPILOT */}
               {activeTab === 'navai' && (
                 <SidebarNavAIPanel
+                  geminiKey={navAiApiKey}
                   route={activeRoute}
                   startQuery={startQuery}
                   endQuery={endQuery}
@@ -1136,7 +1180,7 @@ export function SidebarDock({
                       </div>
                     ) : emergencyPlaces.length === 0 ? (
                       <div className="py-8 text-center text-xs text-slate-400">
-                        {emergencyError || 'No facilities found within 8 km. Try another service type.'}
+                        {emergencyError || 'No facilities found within 25 km. Try another service type.'}
                       </div>
                     ) : (
                       emergencyPlaces.map((place) => (

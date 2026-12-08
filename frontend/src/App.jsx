@@ -13,23 +13,15 @@ import {
   geocodeAddress,
   reverseGeocodePoint,
   getDeviceLocation,
-  distanceBetweenPointsMeters,
+  isPointInIndia,
   routeTouchesHazard
 } from './utils/geo';
 import { playSound, speakNavAI } from './utils/audio';
 import { apiFetch } from './utils/api';
 import { fetchWeatherForPoint } from './utils/weather';
-
-function readAccountList(userId, listName) {
-  if (!userId) return [];
-  try {
-    const value = JSON.parse(localStorage.getItem(`naviguard_${listName}_${userId}`) || '[]');
-    return Array.isArray(value) ? value : [];
-  } catch (error) {
-    console.warn(`Could not read saved ${listName}:`, error);
-    return [];
-  }
-}
+import { useEmergencyPlaces } from './hooks/useEmergencyPlaces';
+import { useSavedPlaces } from './hooks/useSavedPlaces';
+import { readAccountList, writeAccountList } from './utils/localStore';
 
 function mergeRouteSegments(segments) {
   const coordinates = [];
@@ -42,13 +34,15 @@ function mergeRouteSegments(segments) {
     geometry: { type: 'LineString', coordinates },
     distance: segments.reduce((total, route) => total + Number(route.distance || 0), 0),
     duration: segments.reduce((total, route) => total + Number(route.duration || 0), 0),
-    hazardDetour: segments.some((route) => route.hazardDetour === true)
+    hazardDetour: segments.some((route) => route.hazardDetour === true),
+    hazardExposure: segments.some((route) => route.hazardExposure === true),
+    hazardCount: segments.reduce((total, route) => total + Number(route.hazardCount || 0), 0)
   };
 }
 
 export function App() {
   const { hazards, activeHazardsList } = useHazards();
-  const { user } = useAuth();
+  const { user, sessionError } = useAuth();
 
   // Navigation & Dock Tab State
   const [activeTab, setActiveTab] = useState('routes');
@@ -63,7 +57,6 @@ export function App() {
   // Autocomplete Suggestions
   const [startSuggestions, setStartSuggestions] = useState([]);
   const [routeWaypoints, setRouteWaypoints] = useState([]);
-  const [savedPlaces, setSavedPlaces] = useState([]);
   const [savedRoutes, setSavedRoutes] = useState(() => readAccountList(user?.id, 'routes'));
 
   // Routing State
@@ -85,9 +78,16 @@ export function App() {
 
   // Emergency Haven State
   const [selectedHavenType, setSelectedHavenType] = useState('hospital');
-  const [emergencyPlaces, setEmergencyPlaces] = useState([]);
-  const [emergencyLoading, setEmergencyLoading] = useState(false);
-  const [emergencyError, setEmergencyError] = useState('');
+  // Emergency Haven search (nearest hospitals / police / fire stations)
+  const {
+    places: emergencyPlaces,
+    loading: emergencyLoading,
+    error: emergencyError
+  } = useEmergencyPlaces({
+    enabled: activeTab === 'emergency',
+    havenType: selectedHavenType,
+    origin: userLocation
+  });
 
   // Modals
   const [hazardModalOpen, setHazardModalOpen] = useState(false);
@@ -95,6 +95,7 @@ export function App() {
 
   const [safetyAuditOpen, setSafetyAuditOpen] = useState(false);
   const [navAIOpen, setNavAIOpen] = useState(false);
+  const [navAiApiKey, setNavAiApiKey] = useState('');
   const [alternateRoutePrompt, setAlternateRoutePrompt] = useState(null);
   const [safetyAuditData, setSafetyAuditData] = useState(null);
 
@@ -114,6 +115,16 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
+  // Saved places (API-backed, with localStorage migration for legacy data)
+  const { savedPlaces, setSavedPlaces, deleteSavedPlace } = useSavedPlaces({
+    userId: user?.id,
+    onToast: addToast
+  });
+
+  useEffect(() => {
+    if (sessionError) addToast(sessionError, 'error');
+  }, [sessionError, addToast]);
+
   // Initial user location and weather fetch
   const loadWeatherForPoint = useCallback(async (point) => {
     try {
@@ -124,61 +135,10 @@ export function App() {
     }
   }, [addToast]);
 
-  useEffect(() => {
-    if (!user?.id) return undefined;
-    let cancelled = false;
-    const loadPlaces = async () => {
-      try {
-        const response = await apiFetch('/api/places');
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || 'Could not load saved places.');
-        let places = Array.isArray(payload.data) ? payload.data : [];
-        if (places.length === 0) {
-          const previousPlaces = readAccountList(user.id, 'places');
-          for (const previousPlace of previousPlaces) {
-            const migrationResponse = await apiFetch('/api/places', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                name: previousPlace.name,
-                coordinates: previousPlace.coordinates
-              })
-            });
-            const migrationPayload = await migrationResponse.json();
-            if (!migrationResponse.ok) {
-              throw new Error(migrationPayload.error || `Could not migrate saved place "${previousPlace.name}".`);
-            }
-            places = [migrationPayload.data, ...places];
-          }
-        }
-        if (!cancelled) {
-          setSavedPlaces((currentPlaces) => {
-            const loadedIds = new Set(places.map((place) => place.id));
-            return [
-              ...places,
-              ...currentPlaces.filter((place) => !loadedIds.has(place.id))
-            ];
-          });
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.warn('Could not load saved places:', error);
-          addToast(error.message || 'Could not load saved places.', 'error');
-        }
-      }
-    };
-    loadPlaces();
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id, addToast]);
 
   useEffect(() => {
     if (!user?.id) return;
-    try {
-      localStorage.setItem(`naviguard_routes_${user.id}`, JSON.stringify(savedRoutes));
-    } catch (error) {
-      console.warn('Could not save saved routes locally:', error);
+    if (!writeAccountList(user.id, 'routes', savedRoutes)) {
       addToast('Could not save routes on this device.', 'error');
     }
   }, [savedRoutes, user?.id, addToast]);
@@ -186,14 +146,21 @@ export function App() {
   useEffect(() => {
     getDeviceLocation()
       .then((loc) => {
+        if (!isPointInIndia(loc)) {
+          setUserLocation(null);
+          addToast('NavGuard supports navigation only within India.', 'info');
+          return;
+        }
         setUserLocation(loc);
         loadWeatherForPoint(loc);
       })
-      .catch(() => {
+      .catch((error) => {
+        console.warn('Could not access device location; using default-area weather:', error);
+        addToast('Could not access device location. Showing weather for the default area.', 'info');
         const defaultPt = { lat: 28.6139, lng: 77.209 };
         loadWeatherForPoint(defaultPt);
       });
-  }, [loadWeatherForPoint]);
+  }, [loadWeatherForPoint, addToast]);
 
   // Autocomplete debouncers
   useEffect(() => {
@@ -204,80 +171,24 @@ export function App() {
     const t = setTimeout(async () => {
       try {
         const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=4&addressdetails=1&q=${encodeURIComponent(startQuery)}`
+          `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=4&addressdetails=1&countrycodes=in&q=${encodeURIComponent(startQuery)}`
         );
-        if (res.ok) setStartSuggestions(await res.json());
-      } catch {}
+        if (!res.ok) {
+          console.warn(`Address suggestions returned HTTP ${res.status}.`);
+          return;
+        }
+        const suggestions = await res.json();
+        setStartSuggestions(suggestions.filter((suggestion) => (
+          suggestion.address?.country_code?.toLowerCase() === 'in'
+          && isPointInIndia({ lat: Number(suggestion.lat), lng: Number(suggestion.lon) })
+        )));
+      } catch (error) {
+        console.warn('Could not load address suggestions:', error);
+      }
     }, 350);
     return () => clearTimeout(t);
   }, [startQuery, startCoords]);
 
-  // Fetch Safe Havens when tab is emergency
-  useEffect(() => {
-    if (activeTab !== 'emergency') return;
-    if (!userLocation) {
-      setEmergencyPlaces([]);
-      setEmergencyError('Allow location access to find nearby emergency services.');
-      setEmergencyLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    const controller = new AbortController();
-    const pt = userLocation;
-    setEmergencyLoading(true);
-    setEmergencyPlaces([]);
-    setEmergencyError('');
-
-    const amenity = selectedHavenType === 'fire' ? 'fire_station' : selectedHavenType;
-    const query = `[out:json][timeout:10];
-      (
-        node["amenity"="${amenity}"](around:8000,${pt.lat},${pt.lng});
-        way["amenity"="${amenity}"](around:8000,${pt.lat},${pt.lng});
-        relation["amenity"="${amenity}"](around:8000,${pt.lat},${pt.lng});
-      );
-      out center;`;
-
-    fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      body: query,
-      signal: controller.signal
-    })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Emergency service map is unavailable.'))))
-      .then((data) => {
-        const items = (data.elements || []).map((el) => {
-          const lat = Number(el.lat ?? el.center?.lat);
-          const lng = Number(el.lon ?? el.center?.lon);
-          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-          return {
-            id: el.id,
-            name: el.tags?.name || `${selectedHavenType.toUpperCase()} Facility`,
-            street: el.tags?.['addr:street'] || 'Public Facility',
-            phone: el.tags?.phone || el.tags?.['contact:phone'] || null,
-            lat,
-            lng,
-            distance: distanceBetweenPointsMeters(pt, { lat, lng })
-          };
-        }).filter(Boolean);
-        items.sort((a, b) => a.distance - b.distance);
-        if (!cancelled) setEmergencyPlaces(items.slice(0, 8));
-      })
-      .catch((error) => {
-        if (!cancelled && error.name !== 'AbortError') {
-          console.warn('Emergency POI fetch failed:', error);
-          setEmergencyPlaces([]);
-          setEmergencyError(error.message || 'Could not load nearby emergency services.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setEmergencyLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [activeTab, selectedHavenType, userLocation]);
 
   // Handle GPS button click
   const handleUseGps = async () => {
@@ -285,6 +196,11 @@ export function App() {
     playSound('click');
     try {
       const pos = await getDeviceLocation();
+      if (!isPointInIndia(pos)) {
+        setUserLocation(null);
+        addToast('Your GPS location is outside India. NavGuard supports navigation only within India.', 'error');
+        return;
+      }
       setStartCoords(pos);
       setUserLocation(pos);
       loadWeatherForPoint(pos);
@@ -311,6 +227,10 @@ export function App() {
   const handleSelectSuggestion = (sug) => {
     playSound('click');
     const coords = { lat: Number(sug.lat), lng: Number(sug.lon) };
+    if (!isPointInIndia(coords)) {
+      addToast('Choose a location within India.', 'error');
+      return;
+    }
     const label = sug.display_name.split(',').slice(0, 2).join(',');
 
     setStartCoords(coords);
@@ -319,6 +239,11 @@ export function App() {
   };
 
   const requestRoutesForPlan = async (currentStart, currentEnd, stops, hazards) => {
+    const points = [currentStart, ...stops, currentEnd];
+    if (!points.every(isPointInIndia)) {
+      throw new Error('NavGuard only supports routes entirely within India.');
+    }
+
     if (!stops.length) {
       const response = await apiFetch('/api/route', {
         method: 'POST',
@@ -331,7 +256,6 @@ export function App() {
     }
 
     const segmentRoutes = [];
-    const points = [currentStart, ...stops, currentEnd];
     for (let index = 0; index < points.length - 1; index += 1) {
       const response = await apiFetch('/api/route', {
         method: 'POST',
@@ -365,15 +289,25 @@ export function App() {
         setRouteResults(routes);
         setSelectedRouteIndex(0);
         playSound('route');
-        const detour = routes.some((r) => r.hazardDetour);
-        addToast(
-          detour
-            ? `Safe detour corridor calculated! Avoiding ${hazards.length || 'active'} road hazards.`
-            : stops.length
-              ? `Safe route calculated through ${stops.length} saved stop${stops.length === 1 ? '' : 's'}.`
-              : 'Fastest safe route calculated successfully.',
-          'success'
-        );
+        const hasSafeOption = routes.some((r) => r.hazardExposure !== true);
+        const exposure = !hasSafeOption;
+        const detour = routes.some((r) => r.hazardDetour === true);
+        if (exposure) {
+          addToast(
+            'No fully hazard-free route exists. Showing the route with the fewest hazard conflicts — proceed with caution.',
+            'warn'
+          );
+          speakNavAI('Warning: no completely hazard-free route was found. The displayed route has the fewest reported hazards. Please drive carefully.');
+        } else {
+          addToast(
+            detour
+              ? `Safe detour corridor calculated! Avoiding ${hazards.length || 'active'} road hazards.`
+              : stops.length
+                ? `Safe route calculated through ${stops.length} saved stop${stops.length === 1 ? '' : 's'}.`
+                : 'Fastest safe route calculated successfully.',
+            'success'
+          );
+        }
       }
     } catch (err) {
       setRoutingError(err.message || 'Routing calculation failed.');
@@ -471,10 +405,7 @@ export function App() {
 
   const handleDeleteSavedPlace = async (placeId) => {
     try {
-      const response = await apiFetch(`/api/places/${encodeURIComponent(placeId)}`, { method: 'DELETE' });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || 'Could not delete saved place.');
-      setSavedPlaces((places) => places.filter((place) => place.id !== placeId));
+      await deleteSavedPlace(placeId);
       setRouteWaypoints((previous) => previous.filter((waypoint) => waypoint.id !== placeId));
     } catch (error) {
       addToast(error.message || 'Could not delete saved place.', 'error');
@@ -587,8 +518,12 @@ export function App() {
 
   const handleSelectEmergencyDestination = async (place) => {
     const destination = place.coordinates || place.coords || { lat: place.lat, lng: place.lng };
-    if (!userLocation || !Number.isFinite(destination.lat) || !Number.isFinite(destination.lng)) {
+    if (!userLocation) {
       addToast('A current GPS location is required to route to emergency services.', 'error');
+      return;
+    }
+    if (!isPointInIndia(destination)) {
+      addToast('Emergency destinations must be within India.', 'error');
       return;
     }
     setStartCoords(userLocation);
@@ -606,6 +541,7 @@ export function App() {
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 antialiased selection:bg-blue-500 selection:text-white">
       {/* Top Floating Dynamic Island HUD */}
       <Navbar
+        onToast={addToast}
         onOpenNavAI={() => setNavAIOpen(true)}
         onOpenReport={() => {
           setModalCoords(null);
@@ -650,6 +586,7 @@ export function App() {
       {/* Unified Left Command Dock */}
       {!navigationMode && (
         <SidebarDock
+          navAiApiKey={navAiApiKey}
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           isCollapsed={isDockCollapsed}
@@ -744,6 +681,8 @@ export function App() {
 
       {/* NavAI Dedicated Real-Time Route Copilot */}
       <NavAIChatModal
+        geminiKey={navAiApiKey}
+        onGeminiKeyChange={setNavAiApiKey}
         isOpen={navAIOpen}
         onClose={() => setNavAIOpen(false)}
         route={routeResults[selectedRouteIndex]}

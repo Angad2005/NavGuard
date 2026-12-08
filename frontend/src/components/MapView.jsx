@@ -7,7 +7,8 @@ import {
   formatDistance,
   getHazardColor,
   reverseGeocodePoint,
-  distanceBetweenPointsMeters
+  distanceBetweenPointsMeters,
+  isPointInIndia
 } from '../utils/geo';
 import { WeatherCanvasOverlay } from './WeatherCanvasOverlay';
 import { playSound } from '../utils/audio';
@@ -320,6 +321,10 @@ export function MapView({
     const handleMapClick = async (e) => {
       if (navigationMode) return;
       const point = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (!isPointInIndia(point)) {
+        if (onToast) onToast('NavGuard supports navigation only within India.', 'warning');
+        return;
+      }
 
       if (!startCoords) {
         setStartCoords(point);
@@ -390,6 +395,11 @@ export function MapView({
 
       startMarkerRef.current.on('dragend', async (e) => {
         const pt = e.target.getLatLng();
+        if (!isPointInIndia(pt)) {
+          e.target.setLatLng([startCoords.lat, startCoords.lng]);
+          if (onToast) onToast('Choose a starting point within India.', 'warning');
+          return;
+        }
         setStartCoords({ lat: pt.lat, lng: pt.lng });
         const name = await reverseGeocodePoint(pt);
         if (name) setStartQuery(name.split(',').slice(0, 2).join(','));
@@ -410,6 +420,11 @@ export function MapView({
 
       endMarkerRef.current.on('dragend', async (e) => {
         const pt = e.target.getLatLng();
+        if (!isPointInIndia(pt)) {
+          e.target.setLatLng([endCoords.lat, endCoords.lng]);
+          if (onToast) onToast('Choose a destination within India.', 'warning');
+          return;
+        }
         setEndCoords({ lat: pt.lat, lng: pt.lng });
         const name = await reverseGeocodePoint(pt);
         if (name) setEndQuery(name.split(',').slice(0, 2).join(','));
@@ -418,7 +433,7 @@ export function MapView({
       endMarkerRef.current.remove();
       endMarkerRef.current = null;
     }
-  }, [startCoords, endCoords]);
+  }, [startCoords, endCoords, onToast]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -498,12 +513,17 @@ export function MapView({
     routeResults.forEach((route, idx) => {
       const isSelected = idx === selectedRouteIndex;
       const isDetour = route.hazardDetour === true;
+      const isExposure = route.hazardExposure === true;
       const coords = (route.geometry?.coordinates || []).map(([lng, lat]) => [lat, lng]);
       if (coords.length === 0) return;
 
-      const mainColor = isSelected ? (isDetour ? '#10b981' : '#3b82f6') : '#64748b';
-      const glowColor = isSelected ? (isDetour ? '#10b981' : '#3b82f6') : '#94a3b8';
-      const glowFilterClass = isSelected ? (isDetour ? 'leaflet-route-detour-glow' : 'leaflet-route-glow') : '';
+      const mainColor = isSelected
+        ? (isExposure ? '#f43f5e' : isDetour ? '#10b981' : '#3b82f6')
+        : '#64748b';
+      const glowColor = isSelected
+        ? (isExposure ? '#f43f5e' : isDetour ? '#10b981' : '#3b82f6')
+        : '#94a3b8';
+      const glowFilterClass = isSelected ? (isExposure ? 'leaflet-route-detour-glow' : isDetour ? 'leaflet-route-detour-glow' : 'leaflet-route-glow') : '';
 
       // Glowing Halo backdrop line
       const glowLine = L.polyline(coords, {

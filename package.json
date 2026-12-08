@@ -12,7 +12,7 @@
     "test": "node --test backend/test/*.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

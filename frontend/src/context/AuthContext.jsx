@@ -7,7 +7,16 @@ const SESSION_KEY = 'naviguard_session';
 function readSession() {
   try {
     const value = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-    if (value && typeof value.token === 'string' && value.user?.id) return value;
+    const profile = value?.user?.id ? { user: value.user } : null;
+    if (value?.token) {
+      try {
+        if (profile) localStorage.setItem(SESSION_KEY, JSON.stringify(profile));
+        else localStorage.removeItem(SESSION_KEY);
+      } catch (error) {
+        console.warn('Could not remove the saved NaviGuard session token:', error);
+      }
+    }
+    return profile;
   } catch (error) {
     console.warn('Could not read the saved NaviGuard session:', error);
   }
@@ -16,11 +25,13 @@ function readSession() {
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(readSession);
-  const [loading, setLoading] = useState(Boolean(session?.token));
+  const [loading, setLoading] = useState(true);
+  const [sessionError, setSessionError] = useState('');
 
   const clearSession = useCallback(() => {
     setSession(null);
     setLoading(false);
+    setSessionError('');
     try {
       localStorage.removeItem(SESSION_KEY);
     } catch (error) {
@@ -29,31 +40,55 @@ export function AuthProvider({ children }) {
   }, []);
 
   const saveSession = useCallback((value) => {
-    setSession(value);
+    const profile = { user: value.user };
+    setSession(profile);
+    setSessionError('');
     setLoading(false);
     try {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(value));
+      localStorage.setItem(SESSION_KEY, JSON.stringify(profile));
     } catch (error) {
       console.warn('Could not save the NaviGuard session locally:', error);
     }
   }, []);
 
   useEffect(() => {
-    if (!session?.token) return undefined;
     let isCurrent = true;
-    apiFetch('/api/auth/me')
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    apiFetch('/api/auth/me', { signal: controller.signal })
       .then(async (response) => {
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || 'Your session is no longer valid.');
-        if (isCurrent) saveSession({ ...session, user: payload.data.user });
+        let payload = {};
+        try {
+          payload = await response.json();
+        } catch (error) {
+          if (response.ok) throw error;
+        }
+        if (!response.ok) {
+          const error = new Error(payload.error || 'Your session is no longer valid.');
+          error.status = response.status;
+          throw error;
+        }
+        if (isCurrent) saveSession({ user: payload.data.user });
       })
-      .catch(() => {
-        if (isCurrent) clearSession();
+      .catch((error) => {
+        if (!isCurrent) return;
+        if (error.status === 401) {
+          clearSession();
+          return;
+        }
+        const message = error.name === 'AbortError'
+          ? 'Session verification timed out. Check your connection and try again.'
+          : 'Could not verify your saved session. Check your connection and try again.';
+        console.warn(message, error);
+        setSessionError(message);
+        setLoading(false);
       });
     return () => {
       isCurrent = false;
+      clearTimeout(timeout);
+      controller.abort();
     };
-  }, []);
+  }, [clearSession, saveSession]);
 
   useEffect(() => {
     const onUnauthorized = () => clearSession();
@@ -74,14 +109,20 @@ export function AuthProvider({ children }) {
     return payload.data.user;
   }, [saveSession]);
 
+  const logout = useCallback(async () => {
+    const response = await apiFetch('/api/auth/logout', { method: 'POST' });
+    if (!response.ok) throw new Error('Could not end your session. Please try again.');
+    clearSession();
+  }, [clearSession]);
+
   const value = useMemo(() => ({
     user: session?.user || null,
-    token: session?.token || null,
     loading,
+    sessionError,
     login: (credentials) => authenticate('login', credentials),
     signup: (credentials) => authenticate('signup', credentials),
-    logout: clearSession
-  }), [session, loading, authenticate, clearSession]);
+    logout
+  }), [session, loading, sessionError, authenticate, logout]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

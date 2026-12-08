@@ -22,6 +22,7 @@ export function RouteSafetyInspectorModal({ isOpen, onClose, route, startName, e
   if (!isOpen || !route) return null;
 
   const isDetour = route.hazardDetour === true;
+  const isExposure = route.hazardExposure === true;
   const distanceKm = (route.distance / 1000).toFixed(1);
   const durationMin = Math.round(route.duration / 60);
 
@@ -50,6 +51,7 @@ export function RouteSafetyInspectorModal({ isOpen, onClose, route, startName, e
   if (nearbyHazards.some((h) => h.minDistance <= 100)) safetyScore -= 35;
   else if (nearbyHazards.some((h) => h.minDistance <= 300)) safetyScore -= 10;
   if (isDetour) safetyScore = Math.min(safetyScore, 98);
+  if (isExposure) safetyScore = Math.min(safetyScore, 55);
 
   const safetyGrade = safetyScore >= 95 ? 'A+' : safetyScore >= 85 ? 'A' : safetyScore >= 70 ? 'B' : 'C';
 
@@ -167,13 +169,17 @@ Detour Status: ${isDetour ? 'Active Safe Detour' : 'Direct Corridor'}`;
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold mt-1">
-              {isDetour ? 'Safe Detour Corridor Active' : 'Optimal Direct Route'}
+              {isExposure
+                ? 'No hazard-free route exists — fewest conflicts shown'
+                : isDetour
+                  ? 'Safe Detour Corridor Active'
+                  : 'Optimal Direct Route'}
             </p>
           </div>
 
           <div className="text-right text-xs text-slate-500 dark:text-slate-400 font-medium">
             <div>Bypassed Hazards: <span className="font-bold text-slate-800 dark:text-slate-200">{nearbyHazards.length}</span></div>
-            <div>Danger Zones: <span className="font-bold text-emerald-600 dark:text-emerald-400">0 Crossed</span></div>
+            <div>Danger Zones: <span className={`font-bold ${isExposure ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{isExposure ? `${route.hazardCount || 'Some'} Crossed` : '0 Crossed'}</span></div>
           </div>
         </div>
 
@@ -227,7 +233,10 @@ Detour Status: ${isDetour ? 'Active Safe Detour' : 'Direct Corridor'}`;
                   </div>
 
                   <span className="font-bold text-slate-500 dark:text-slate-400 shrink-0 text-[11px]">
-                    {Math.round(h.minDistance)}m away <span className="text-emerald-500 font-extrabold">✓ Avoided</span>
+                    {Math.round(h.minDistance)}m away{' '}
+                    {routeTouchesHazard(route, h)
+                      ? <span className="text-rose-500 font-extrabold">⚠ Crosses hazard</span>
+                      : <span className="text-emerald-500 font-extrabold">✓ Avoided</span>}
                   </span>
                 </div>
               ))}

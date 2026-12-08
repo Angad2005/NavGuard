@@ -1,4 +1,48 @@
+import indiaBoundary from '../../../shared/india-boundary.json';
+
 export const HAZARD_AVOIDANCE_RADIUS_METERS = 100;
+
+const INDIA_POLYGONS = indiaBoundary.type === 'Polygon'
+  ? [indiaBoundary.coordinates]
+  : indiaBoundary.coordinates;
+
+function isPointInRing(lng, lat, ring) {
+  let inside = false;
+  for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index, index += 1) {
+    const first = ring[index];
+    const second = ring[previous];
+    const cross = (lng - first[0]) * (second[1] - first[1])
+      - (lat - first[1]) * (second[0] - first[0]);
+    if (Math.abs(cross) <= 1e-10
+      && lng >= Math.min(first[0], second[0]) - 1e-10
+      && lng <= Math.max(first[0], second[0]) + 1e-10
+      && lat >= Math.min(first[1], second[1]) - 1e-10
+      && lat <= Math.max(first[1], second[1]) + 1e-10) {
+      return true;
+    }
+
+    if ((first[1] > lat) !== (second[1] > lat)) {
+      const crossingLng = ((second[0] - first[0]) * (lat - first[1]))
+        / (second[1] - first[1]) + first[0];
+      if (lng < crossingLng) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function isPointInIndia(point) {
+  if (!point || typeof point !== 'object') return false;
+  const lat = Number(point.lat);
+  const lng = Number(point.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return false;
+  }
+
+  return INDIA_POLYGONS.some((polygon) => (
+    isPointInRing(lng, lat, polygon[0])
+    && !polygon.slice(1).some((hole) => isPointInRing(lng, lat, hole))
+  ));
+}
 
 export function distanceBetweenPointsMeters(a, b) {
   if (!a || !b) return 0;
@@ -119,12 +163,14 @@ export async function geocodeAddress(addressQuery, nearPoint = null) {
       format: 'jsonv2',
       limit: '1',
       addressdetails: '1',
+      countrycodes: 'in',
       q: addressQuery.trim()
     });
     if (
       nearPoint &&
       Number.isFinite(nearPoint.lat) &&
-      Number.isFinite(nearPoint.lng)
+      Number.isFinite(nearPoint.lng) &&
+      isPointInIndia(nearPoint)
     ) {
       const span = 1;
       params.set(
@@ -138,11 +184,15 @@ export async function geocodeAddress(addressQuery, nearPoint = null) {
     );
     if (!response.ok) throw new Error('Geocoder unavailable');
     const results = await response.json();
-    if (!results.length) return null;
+    const result = results.find((item) => (
+      item.address?.country_code?.toLowerCase() === 'in'
+      && isPointInIndia({ lat: Number(item.lat), lng: Number(item.lon) })
+    ));
+    if (!result) return null;
     return {
-      lat: Number(results[0].lat),
-      lng: Number(results[0].lon),
-      name: results[0].display_name
+      lat: Number(result.lat),
+      lng: Number(result.lon),
+      name: result.display_name
     };
   } catch (error) {
     console.error('Geocoding error:', error);
@@ -151,13 +201,14 @@ export async function geocodeAddress(addressQuery, nearPoint = null) {
 }
 
 export async function reverseGeocodePoint(point) {
-  if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return null;
+  if (!isPointInIndia(point)) return null;
   try {
     const response = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${point.lat}&lon=${point.lng}&zoom=18&addressdetails=1`
     );
     if (!response.ok) return null;
     const payload = await response.json();
+    if (payload.address?.country_code?.toLowerCase() !== 'in') return null;
     return payload.display_name || null;
   } catch (error) {
     console.error('Reverse geocoding error:', error);

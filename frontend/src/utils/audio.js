@@ -183,5 +183,7 @@ export function stopSpeakingNavAI() {
   if (typeof window === 'undefined' || !window.speechSynthesis) return;
   try {
     window.speechSynthesis.cancel();
-  } catch {}
+  } catch (err) {
+    console.warn('Could not stop NavAI speech:', err);
+  }
 }

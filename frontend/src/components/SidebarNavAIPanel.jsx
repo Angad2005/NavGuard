@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { playSound, speakNavAI, stopSpeakingNavAI } from '../utils/audio';
 import { apiFetch } from '../utils/api';
+import { requestNavAI } from '../utils/nav-ai-api.mjs';
+import { generateNavAILocalResponse } from '../utils/navai-local-engine.mjs';
 
 const QUICK_PROMPTS = [
   '📋 Departure briefing',
@@ -27,6 +29,7 @@ const QUICK_PROMPTS = [
 ];
 
 export function SidebarNavAIPanel({
+  geminiKey,
   route,
   startQuery,
   endQuery,
@@ -39,6 +42,7 @@ export function SidebarNavAIPanel({
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState('Connecting to NavAI...');
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const messagesEndRef = useRef(null);
 
@@ -90,6 +94,7 @@ export function SidebarNavAIPanel({
 
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
+    setLoadingStatus('Connecting to NavAI...');
 
     const telemetry = {
       route,
@@ -100,24 +105,12 @@ export function SidebarNavAIPanel({
     };
 
     try {
-      const savedKey = typeof localStorage !== 'undefined' ? localStorage.getItem('navai_gemini_key') : null;
-      const res = await apiFetch('/api/navai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: query,
-          telemetry,
-          apiKey: savedKey || undefined
-        })
+      const responseData = await requestNavAI(apiFetch, {
+        message: query,
+        telemetry,
+        apiKey: geminiKey,
+        onSlow: () => setLoadingStatus('Network is slow — switching to on-device mode if needed...')
       });
-
-      let responseData;
-      if (res.ok) {
-        const json = await res.json();
-        responseData = json.data;
-      } else {
-        throw new Error('API request failed');
-      }
 
       playSound('ai');
       const aiMsg = {
@@ -133,25 +126,26 @@ export function SidebarNavAIPanel({
 
       setMessages((prev) => [...prev, aiMsg]);
       if (voiceEnabled) speakNavAI(responseData.text);
-    } catch {
-      // Fallback
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.warn('NavAI API unavailable; using the on-device engine:', error.message);
+      }
       playSound('ai');
-      const fallbackText = route
-        ? `NavAI Telemetry: Route to ${endQuery || 'Destination'} is ${distanceKm} km (~${durationMin} min). ${isDetour ? 'Safe Detour is active bypassing hazards.' : 'Clear path verified.'}`
-        : `NavAI: Ready. Select an origin and destination to calculate real-time corridor metrics.`;
+      const localResponse = generateNavAILocalResponse(query, telemetry);
 
       setMessages((prev) => [
         ...prev,
         {
           id: `ai_${Date.now()}`,
           sender: 'ai',
-          text: fallbackText,
+          ...localResponse,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
-      if (voiceEnabled) speakNavAI(fallbackText);
+      if (voiceEnabled) speakNavAI(localResponse.text);
     } finally {
       setIsLoading(false);
+      setLoadingStatus('Connecting to NavAI...');
     }
   };
 
@@ -238,7 +232,11 @@ export function SidebarNavAIPanel({
                     <Sparkles className="w-3 h-3" />
                     <span>NavAI Telemetry</span>
                   </div>
-                  {msg.guardrailTriggered ? (
+                  {msg.source === 'local' ? (
+                    <span className="font-mono text-blue-300 bg-blue-500/15 px-1.5 py-0.2 rounded border border-blue-500/30">
+                      On-device
+                    </span>
+                  ) : msg.guardrailTriggered ? (
                     <span className="font-mono text-amber-400 flex items-center gap-1 bg-amber-500/15 px-1.5 py-0.2 rounded border border-amber-500/30">
                       <ShieldAlert className="w-2.5 h-2.5 text-amber-400" />
                       <span>Guardrail</span>
@@ -277,9 +275,12 @@ export function SidebarNavAIPanel({
         ))}
 
         {isLoading && (
-          <div className="flex items-center gap-2 p-2.5 rounded-2xl bg-slate-900/80 border border-cyan-500/20 text-slate-400 text-xs">
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-            <span>Analyzing corridor telemetry...</span>
+          <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-slate-900/80 border border-cyan-500/20 text-slate-300 text-xs" role="status" aria-live="polite">
+            <RefreshCw className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+            <div>
+              <div className="font-semibold text-cyan-200">{loadingStatus}</div>
+              <div className="mt-1 text-[10px] text-slate-400">On-device safety answers are ready if the network is unavailable.</div>
+            </div>
           </div>
         )}
 

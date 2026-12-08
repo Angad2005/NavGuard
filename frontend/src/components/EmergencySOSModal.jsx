@@ -201,7 +201,7 @@ export function EmergencySOSModal({ isOpen, onClose, userCoords, onSelectEmergen
             </div>
           ) : places.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500">
-              {error || 'No emergency facilities found within 8 km.'}
+              {error || 'No emergency facilities found within 25 km.'}
             </div>
           ) : (
             places.map((place) => (

@@ -2,14 +2,14 @@ import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-export function AuthPage() {
+export function AuthPage({ sessionError = '' }) {
   const { login, signup } = useAuth();
   const [mode, setMode] = useState('login');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(sessionError);
   const [submitting, setSubmitting] = useState(false);
   const isSignup = mode === 'signup';
 

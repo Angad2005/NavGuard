@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useHazards } from '../context/HazardContext';
-import { reverseGeocodePoint, getDeviceLocation } from '../utils/geo';
+import { reverseGeocodePoint, geocodeAddress, getDeviceLocation } from '../utils/geo';
 import {
   X,
   AlertTriangle,
@@ -51,19 +51,24 @@ export function HazardModal({ isOpen, onClose, initialCoords, onToast, onHazardC
   const [submitting, setSubmitting] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
 
-  // Synchronize when initialCoords changes
+  // Resolve coordinates whenever the modal opens: use the clicked map point
+  // when provided, otherwise start empty so a previous report's coordinates
+  // never leak into a new hazard.
   useEffect(() => {
+    if (!isOpen) return;
     if (initialCoords && Number.isFinite(initialCoords.lat) && Number.isFinite(initialCoords.lng)) {
       setCoords(initialCoords);
       reverseGeocodePoint(initialCoords).then((name) => {
-        if (name && !locationName) {
-          setLocationName(name.split(',').slice(0, 2).join(',').trim());
+        if (name) {
+          setLocationName((prev) => prev || name.split(',').slice(0, 2).join(',').trim());
         }
       });
+    } else {
+      setCoords(null);
     }
-  }, [initialCoords]);
+  }, [isOpen, initialCoords]);
 
-  // Reset form when modal closes or opens
+  // Reset form when modal closes
   useEffect(() => {
     if (!isOpen) {
       setTitle('');
@@ -71,6 +76,7 @@ export function HazardModal({ isOpen, onClose, initialCoords, onToast, onHazardC
       setSeverity('Medium');
       setLocationName('');
       setDescription('');
+      setCoords(null);
       setIsScheduled(false);
       setStartTime('');
       setEndTime('');
@@ -145,6 +151,23 @@ export function HazardModal({ isOpen, onClose, initialCoords, onToast, onHazardC
       }
     }
 
+    // Routing can only avoid hazards that have coordinates. If the user did
+    // not pin a map/GPS point, try to resolve the location name to a point;
+    // otherwise ask them to pin one before publishing.
+    let resolvedCoords = coords;
+    if (!resolvedCoords || !Number.isFinite(resolvedCoords.lat) || !Number.isFinite(resolvedCoords.lng)) {
+      const geocoded = await geocodeAddress(locationName.trim());
+      if (geocoded) {
+        resolvedCoords = { lat: geocoded.lat, lng: geocoded.lng };
+        setCoords(resolvedCoords);
+      }
+    }
+    if (!resolvedCoords || !Number.isFinite(resolvedCoords.lat) || !Number.isFinite(resolvedCoords.lng)) {
+      setSubmitting(false);
+      if (onToast) onToast('Pin the hazard location (map click or "Pin My GPS") or enter a recognizable street/area so the route planner can avoid it.', 'warn');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const payload = {
@@ -153,12 +176,10 @@ export function HazardModal({ isOpen, onClose, initialCoords, onToast, onHazardC
         severity,
         location: locationName.trim(),
         description: description.trim(),
-        coordinates: coords
-          ? {
-              lat: Number(Number(coords.lat).toFixed(6)),
-              lng: Number(Number(coords.lng).toFixed(6))
-            }
-          : null,
+        coordinates: {
+          lat: Number(Number(resolvedCoords.lat).toFixed(6)),
+          lng: Number(Number(resolvedCoords.lng).toFixed(6))
+        },
         window: {
           scheduled: isScheduled,
           start: isScheduled ? new Date(startTime).toISOString() : null,

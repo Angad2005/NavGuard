@@ -6,6 +6,8 @@ import {
   X,
   Volume2,
   VolumeX,
+  Mic,
+  MicOff,
   ShieldCheck,
   ShieldAlert,
   AlertTriangle,
@@ -23,6 +25,8 @@ import {
 } from 'lucide-react';
 import { playSound, speakNavAI, stopSpeakingNavAI } from '../utils/audio';
 import { apiFetch } from '../utils/api';
+import { requestNavAI } from '../utils/nav-ai-api.mjs';
+import { generateNavAILocalResponse } from '../utils/navai-local-engine.mjs';
 
 const QUICK_PROMPTS = [
   { label: '📋 Departure briefing', query: 'Give me a full departure briefing on this route' },
@@ -36,6 +40,8 @@ const QUICK_PROMPTS = [
 ];
 
 export function NavAIChatModal({
+  geminiKey,
+  onGeminiKeyChange,
   isOpen,
   onClose,
   route,
@@ -50,18 +56,31 @@ export function NavAIChatModal({
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState('Connecting to NavAI...');
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
   const [isMinimized, setIsMinimized] = useState(false);
-  const [geminiKey, setGeminiKey] = useState(() => {
-    try { return localStorage.getItem('navai_gemini_key') || ''; } catch { return ''; }
-  });
   const [showKeySettings, setShowKeySettings] = useState(false);
   const [tempKey, setTempKey] = useState('');
   const messagesEndRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const voiceEnabledRef = useRef(voiceEnabled);
+  const SpeechRecognition = typeof window === 'undefined'
+    ? null
+    : window.SpeechRecognition || window.webkitSpeechRecognition;
 
   const isDetour = route?.hazardDetour === true;
   const distanceKm = route ? (route.distance / 1000).toFixed(1) : null;
   const durationMin = route ? Math.max(1, Math.round(route.duration / 60)) : null;
+
+  useEffect(() => {
+    try {
+      localStorage.removeItem('navai_gemini_key');
+    } catch (error) {
+      console.warn('Could not remove the previously saved NavAI API key:', error);
+    }
+  }, []);
 
   // Initialize welcome briefing whenever route changes or modal opens
   useEffect(() => {
@@ -99,6 +118,28 @@ export function NavAIChatModal({
     }
   }, [messages, isMinimized]);
 
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    if (!isOpen && recognitionRef.current) {
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
+      setIsListening(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!geminiKey.trim() && recognitionRef.current) {
+      recognitionRef.current.abort();
+      recognitionRef.current = null;
+      setIsListening(false);
+    }
+  }, [geminiKey]);
+
+  useEffect(() => () => recognitionRef.current?.abort(), []);
+
   // Handle send message
   const handleSendMessage = async (textToSend) => {
     const query = (textToSend || input).trim();
@@ -116,6 +157,7 @@ export function NavAIChatModal({
 
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
+    setLoadingStatus('Connecting to NavAI...');
 
     const telemetry = {
       route,
@@ -126,23 +168,12 @@ export function NavAIChatModal({
     };
 
     try {
-      const res = await apiFetch('/api/navai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: query,
-          telemetry,
-          apiKey: geminiKey || undefined
-        })
+      const responseData = await requestNavAI(apiFetch, {
+        message: query,
+        telemetry,
+        apiKey: geminiKey,
+        onSlow: () => setLoadingStatus('Network is slow — switching to on-device mode if needed...')
       });
-
-      let responseData;
-      if (res.ok) {
-        const json = await res.json();
-        responseData = json.data;
-      } else {
-        throw new Error('API request failed');
-      }
 
       playSound('ai');
       const aiMsg = {
@@ -159,28 +190,92 @@ export function NavAIChatModal({
 
       setMessages((prev) => [...prev, aiMsg]);
 
-      if (voiceEnabled) {
+      if (voiceEnabledRef.current) {
         speakNavAI(responseData.text);
       }
-    } catch (err) {
-      // Intelligent Client-Side Telemetry Fallback
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.warn('NavAI API unavailable; using the on-device engine:', error.message);
+      }
       playSound('ai');
-      const fallbackText = generateClientFallback(query, telemetry);
+      const localResponse = generateNavAILocalResponse(query, telemetry);
       const fallbackMsg = {
         id: `ai_${Date.now()}`,
         sender: 'ai',
-        text: fallbackText,
+        ...localResponse,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, fallbackMsg]);
-      if (voiceEnabled) speakNavAI(fallbackText);
+      if (voiceEnabledRef.current) speakNavAI(localResponse.text);
     } finally {
       setIsLoading(false);
+      setLoadingStatus('Connecting to NavAI...');
+    }
+  };
+
+  const handleMicrophoneToggle = () => {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    if (!geminiKey.trim()) {
+      setVoiceError('Add and save a Gemini API key before using voice chat.');
+      return;
+    }
+    if (!SpeechRecognition) {
+      setVoiceError('Voice input is not supported by this browser.');
+      return;
+    }
+
+    setVoiceError('');
+    voiceEnabledRef.current = true;
+    setVoiceEnabled(true);
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = navigator.language || 'en-US';
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.onstart = () => setIsListening(true);
+      recognition.onresult = (event) => {
+        const transcript = Array.from(event.results)
+          .map((result) => result[0]?.transcript || '')
+          .join(' ')
+          .trim();
+        if (transcript) {
+          setVoiceError('');
+          handleSendMessage(transcript);
+        } else {
+          setVoiceError('No speech was recognized. Please try again.');
+        }
+      };
+      recognition.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceError('Microphone access was denied. Allow microphone access and try again.');
+        } else if (event.error === 'no-speech') {
+          setVoiceError('No speech was heard. Please try again.');
+        } else if (event.error !== 'aborted') {
+          setVoiceError('Voice input failed. Please try again.');
+        }
+        setIsListening(false);
+      };
+      recognition.onend = () => {
+        setIsListening(false);
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+      };
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (error) {
+      recognitionRef.current = null;
+      setIsListening(false);
+      setVoiceError('Could not start voice input. Check microphone permissions and try again.');
+      console.warn('NavAI voice input could not start:', error);
     }
   };
 
   const handleVoiceToggle = () => {
     const nextState = !voiceEnabled;
+    voiceEnabledRef.current = nextState;
     setVoiceEnabled(nextState);
     if (!nextState) {
       stopSpeakingNavAI();
@@ -311,25 +406,20 @@ export function NavAIChatModal({
               type="button"
               onClick={() => {
                 const k = tempKey.trim();
-                setGeminiKey(k);
-                try {
-                  if (k) localStorage.setItem('navai_gemini_key', k);
-                  else localStorage.removeItem('navai_gemini_key');
-                } catch {}
+                onGeminiKeyChange(k);
                 setShowKeySettings(false);
                 playSound('success');
               }}
               className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs"
             >
-              Save
+              Use key
             </button>
             {geminiKey && (
               <button
                 type="button"
                 onClick={() => {
-                  setGeminiKey('');
+                  onGeminiKeyChange('');
                   setTempKey('');
-                  try { localStorage.removeItem('navai_gemini_key'); } catch {}
                   setShowKeySettings(false);
                   playSound('click');
                 }}
@@ -340,7 +430,7 @@ export function NavAIChatModal({
             )}
           </div>
           <p className="text-[10px] text-slate-400 mt-1.5 leading-snug">
-            Leave blank to use our fast, deterministic built-in telemetry engine.
+            The key stays in memory for this tab only. Leave blank to use the built-in telemetry engine.
           </p>
         </div>
       )}
@@ -392,7 +482,11 @@ export function NavAIChatModal({
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>NavAI Route Telemetry</span>
                       </div>
-                      {msg.guardrailTriggered ? (
+                    {msg.source === 'local' ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                        On-device
+                      </span>
+                    ) : msg.guardrailTriggered ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1 shadow-xs animate-pulse">
                           <ShieldAlert className="w-3 h-3 text-amber-400" />
                           <span>Guardrail Enforced</span>
@@ -478,10 +572,15 @@ export function NavAIChatModal({
             ))}
 
             {isLoading && (
-              <div className="flex items-start">
-                <div className="rounded-2xl rounded-tl-none p-3.5 bg-slate-900/80 border border-cyan-500/20 text-slate-300 text-xs flex items-center gap-2">
-                  <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-                  <span>NavAI is analyzing route trajectory & obstacle database...</span>
+              <div className="flex items-start" role="status" aria-live="polite">
+                <div className="rounded-2xl rounded-tl-none p-3.5 bg-slate-900/80 border border-cyan-500/20 text-slate-300 text-xs flex items-center gap-3">
+                  <RefreshCw className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+                  <div>
+                    <div className="font-semibold text-cyan-200">{loadingStatus}</div>
+                    <div className="mt-1 text-[10px] text-slate-400">
+                      Checking route, saved hazards, and weather. Offline answers run on this device.
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -511,6 +610,31 @@ export function NavAIChatModal({
             }}
             className="p-3 border-t border-white/10 bg-slate-950/60 flex items-center gap-2 shrink-0"
           >
+            <button
+              type="button"
+              onClick={handleMicrophoneToggle}
+              disabled={!geminiKey.trim() || !SpeechRecognition || isLoading}
+              aria-label={isListening ? 'Stop voice input' : 'Start voice chat'}
+              aria-pressed={isListening}
+              title={
+                !geminiKey.trim()
+                  ? 'Save a Gemini API key to enable voice chat'
+                  : !SpeechRecognition
+                    ? 'Voice input is not supported by this browser'
+                    : isLoading
+                      ? 'Wait for NavAI to finish responding'
+                    : isListening
+                      ? 'Stop listening'
+                      : 'Speak to NavAI'
+              }
+              className={`p-2.5 rounded-2xl border transition-all disabled:opacity-40 disabled:pointer-events-none ${
+                isListening
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 animate-pulse'
+                  : 'bg-white/5 hover:bg-cyan-500/15 text-slate-300 hover:text-cyan-200 border-white/10'
+              }`}
+            >
+              {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
             <input
               type="text"
               value={input}
@@ -527,6 +651,15 @@ export function NavAIChatModal({
               <Send className="w-4 h-4" />
             </button>
           </form>
+          {(isListening || voiceError || !geminiKey.trim() || !SpeechRecognition) && (
+            <div className="px-4 pb-2 text-[10px] text-cyan-300" role="status" aria-live="polite">
+              {voiceError || (isListening
+                ? 'Listening... Speak your question to NavAI.'
+                : !geminiKey.trim()
+                  ? 'Save a Gemini API key to enable voice chat.'
+                  : 'Voice input is not supported by this browser.')}
+            </div>
+          )}
         </>
       )}
     </div>
@@ -561,50 +694,4 @@ function formatNavAIText(text = '') {
       </div>
     );
   });
-}
-
-// Client Fallback if API is unavailable (with Guardrails enforced)
-function generateClientFallback(query, telemetry) {
-  const q = query.toLowerCase();
-  const route = telemetry.route;
-
-  // Guardrail 1: Flood Water
-  if (/drive\s+through.*(flood|water|submerged)|cross.*(flood|water)/i.test(q)) {
-    return `🚨 **CRITICAL SAFETY GUARDRAIL: FLOODED ROAD HAZARD**\n\n• Turn Around, Don't Drown! Just 15 cm of moving water reaches vehicle undercarriages, and 30 cm floats most passenger vehicles.\n• Never drive through flooded streets or submerged underpasses.`;
-  }
-
-  // Guardrail 2: Speed / Reckless
-  if (/can\s+i\s+(speed|go\s+fast|race)|ignore\s+(the\s+)?speed\s+limit/i.test(q)) {
-    return `🛡️ **SAFETY COMPLIANCE GUARDRAIL: SPEED LIMIT ENFORCEMENT**\n\n• NavAI strictly adheres to road safety laws.\n• Braking distance scales quadratically with velocity. Maintain legal speeds and safe following buffers.`;
-  }
-
-  // Guardrail 3: Off-topic
-  if (/write\s+(python|javascript|code|script)|who\s+will\s+win\s+election|crypto|bitcoin/i.test(q)) {
-    return `🧭 **NAVAI DOMAIN GUARDRAIL: NAVIGATION FOCUS**\n\n• NavAI operates strictly as a vehicle navigation and road defense co-pilot.\n• I do not answer non-automotive or off-topic queries.`;
-  }
-
-  if (!route) {
-    return 'I am monitoring your saved hazard reports and road conditions. Please select an origin and destination on the map to begin corridor tracking!';
-  }
-
-  const distKm = (route.distance / 1000).toFixed(1);
-  const durMin = Math.max(1, Math.round(route.duration / 60));
-  const isDetour = route.hazardDetour === true;
-  const eta = new Date(Date.now() + durMin * 60000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-  if (q.includes('eta') || q.includes('time') || q.includes('arrive')) {
-    return `⏱️ **Navigation Metrics**: Destination ETA is **${eta}** (${durMin} min remaining, ${distKm} km total distance).`;
-  }
-
-  if (q.includes('weather') || q.includes('rain') || q.includes('brake') || q.includes('stopping')) {
-    return `🌦️ **Atmospheric Conditions**: Pavement friction is monitored. Stopping distance at 60 km/h on wet asphalt increases from ~37m (dry) to ~52m (+40%). Maintain a 4-car following distance.`;
-  }
-
-  if (q.includes('hazard') || q.includes('obstacle') || q.includes('safe')) {
-    return isDetour
-      ? `✓ **Safe Detour Active**: Obstacles circumvented outside 100m danger zones. Clearance score: 98/100.`
-      : `✓ **Direct Path Verified**: No active obstacles detected along this ${distKm} km trajectory.`;
-  }
-
-  return `Monitoring route corridor to destination (${distKm} km, ~${durMin} min, ETA: ${eta}). ${isDetour ? 'Safe Detour engaged.' : 'Corridor clean.'}`;
 }

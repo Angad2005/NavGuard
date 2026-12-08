@@ -11,6 +11,7 @@ NavGuard is a safety-first navigation app that combines intelligent route planni
 - **Turn-by-Turn Navigation HUD & Drive Simulator**: Live step-by-step guidance, digital speedometer, and animated vehicle traversal
 - **Text-to-Speech Voice Guidance**: Built-in voice assistant alerting drivers of hazards and maneuvers in real time
 - **Emergency SOS Safe Haven Finder**: Uses the device's current GPS fix to find nearby hospitals, police stations, and fire stations from OpenStreetMap, then calculates a safe route to a selected facility
+- **India-only Navigation**: Address search and route planning are restricted to India; the server rejects endpoints or road paths that leave the country
 - **Saved Places & Routes**: Keep account-scoped places and photos in MongoDB, add saved places as ordered route stops, and save/reload complete multi-stop routes
 - **Route Safety Audit & GPX / GeoJSON Export**: Grade scoring, obstacle proximity analysis, estimated fuel/CO2 emissions, and standard GPX download
 - **Live Address Autocomplete**: Instant search suggestions for origins and destinations powered by Nominatim
@@ -39,6 +40,8 @@ NavGuard is a safety-first navigation app that combines intelligent route planni
 │   │   ├── App.jsx                # Top-level React coordinator
 │   │   └── index.jsx              # React DOM entry point
 │   └── index.html                 # Single-page application root entry
+├── shared/
+│   └── india-boundary.json        # Natural Earth country boundary used to constrain routing
 ├── vite.config.mjs                # Vite build & Tailwind configuration with backend proxy
 ├── package.json
 └── README.md
@@ -46,7 +49,7 @@ NavGuard is a safety-first navigation app that combines intelligent route planni
 
 ## Requirements
 
-- Node.js 18 or newer
+- Node.js 20.19+ or 22.12+
 - npm 9 or newer
 - MongoDB 6 or newer (local or hosted)
 - A modern browser
@@ -64,7 +67,7 @@ cp .env.example .env
 # and will not start if it cannot connect.
 # For local development, NavGuard creates and saves a private signing key in
 # .jwt-secret the first time it starts. In production, set JWT_SECRET to a
-# stable random value of at least 32 characters (for example, `openssl rand -base64 48`).
+# stable random value of at least 32 bytes (for example, `openssl rand -base64 48`).
 
 # 3. Build the React frontend
 npm run build
@@ -77,8 +80,31 @@ Then open [http://localhost:3000](http://localhost:3000) to view NavGuard.
 Create an account or sign in before accessing the application. Passwords are
 hashed before they are saved in MongoDB. Accounts, hazards, saved places, and
 uploaded images are persisted in MongoDB and remain available after restarting
-the app, provided MongoDB uses persistent storage. The browser stores the
-signed session token and profile; saved routes remain local to the account.
+the app, provided MongoDB uses persistent storage. The browser keeps the JWT in
+an HttpOnly, SameSite=Strict cookie and stores only the account profile locally.
+Session tokens use HS256, the NavGuard issuer and audience, and expire after 24
+hours. After upgrading, sign in again once; previous browser-stored tokens are
+not accepted. Saved routes remain local to the account.
+
+### Deploying on Render
+
+The root [`render.yaml`](./render.yaml) defines a single Node web service that
+builds the Vite frontend and serves it with the Express API.
+
+1. Push this repository to GitHub or GitLab.
+2. In Render, choose **New → Blueprint**, connect the repository, and select the
+   branch containing `render.yaml`.
+3. Provide `MONGODB_URI` when prompted. Use a MongoDB Atlas database and keep
+   the URI private; Render generates a persistent `JWT_SECRET` for the service.
+4. Apply the Blueprint and wait for `/api/health` to report healthy. Open the
+   service URL and register an account.
+
+Render supplies `PORT`; the service uses it automatically. Set `GEMINI_API_KEY`
+in the Render service's Environment settings only if you want server-configured
+Gemini responses. The free Render plan can sleep when idle; upgrade the service
+plan if you need it to remain continuously available. In Atlas, allow the
+service's outbound IP addresses shown by Render rather than opening database
+access to every IP.
 
 ### Development Mode
 
@@ -95,9 +121,14 @@ npm run dev:frontend
 ## API
 
 Accounts, hazards, and saved places are persisted in MongoDB. Every endpoint below except
-`/api/health`, `/api/auth/register`, and `/api/auth/login` requires an
-`Authorization: Bearer <token>` header. Hazard lists, edits, confirmations,
-routes, and photographs are scoped to the authenticated account.
+`/api/health`, `/api/auth/register`, and `/api/auth/login` requires an authenticated
+session. The browser uses the HttpOnly session cookie, with a CSRF token required
+for state-changing requests. Hazard lists, edits, confirmations, routes, and
+photographs are scoped to the authenticated account.
+
+Routing accepts only points inside India's Natural Earth country boundary and
+discards any OSRM or local road route whose geometry crosses outside it.
+Address autocomplete and geocoding are also country-restricted to India.
 
 | Method     | Endpoint             | Description                                                                                                    |
 | ---------- | -------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -132,7 +163,11 @@ curl -X POST http://localhost:3000/api/auth/register \
   -d '{"username":"driver_1","email":"driver@example.com","password":"use-a-long-password"}'
 ```
 
-Use the returned token in the `Authorization` header for authenticated requests.
+Registration and login set an HttpOnly session cookie; the JWT is not returned in
+the response body or exposed to frontend JavaScript. The browser sends the cookie
+automatically, and the frontend API helper adds the CSRF header for state-changing
+requests. Non-browser API clients can use the JWT from the auth response's
+`naviguard_session` cookie as a Bearer token.
 Saved places are available from the Places dashboard tab, where uploaded photos
 are shown at larger size. Photos are image-validated, limited to 5 MB, and
 account-scoped; saved routes remain stored locally for the signed-in account.
@@ -148,6 +183,16 @@ Live weather is fetched by the backend using `WEATHER_API_URL`, then shared by
 the app's weather display and advisory. The default provider is Open-Meteo and
 does not require an API key. `WEATHER_API_TIMEOUT_MS` controls the provider
 request timeout. Do not put provider secrets in frontend environment variables.
+
+NavAI voice chat uses the browser's speech-recognition support and requires a
+Gemini API key entered in NavAI key settings. The key stays in browser memory for
+the current tab only, is sent to the authenticated NavAI endpoint, and is
+forwarded to Google in an API-key header. Spoken responses use browser
+text-to-speech. You can alternatively set `GEMINI_API_KEY` on the backend for
+NavAI's generative text responses. Chat requests have a seven-second deadline;
+if the API is unreachable or too slow, NavAI responds with its on-device safety
+engine, using the route, saved hazards, and cached weather available in the app.
+Offline responses are explicitly labeled and do not claim access to live traffic.
 
 ## Running Tests
 
