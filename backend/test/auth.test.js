@@ -165,11 +165,11 @@ test('authentication accepts only valid, unexpired NavGuard HS256 bearer tokens'
   }
 });
 
-test('local JWT secret is generated as a stable alphanumeric value for this process', () => {
+test('missing JWT_SECRET generates a stable alphanumeric secret in production', () => {
   const originalSecret = process.env.JWT_SECRET;
   const originalNodeEnv = process.env.NODE_ENV;
   delete process.env.JWT_SECRET;
-  delete process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
 
   try {
     const secret = getJwtSecret();

@@ -9,7 +9,7 @@ const JWT_ISSUER = 'naviguard-api';
 const JWT_AUDIENCE = 'naviguard-app';
 const SESSION_COOKIE = 'naviguard_session';
 const CSRF_COOKIE = 'naviguard_csrf';
-let localJwtSecret;
+let generatedJwtSecret;
 
 function getCookie(req, name) {
   const prefix = `${name}=`;
@@ -46,12 +46,8 @@ function getJwtSecret() {
     return configuredSecret;
   }
 
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Set JWT_SECRET to a stable secret of at least 32 bytes before starting in production.');
-  }
-
-  localJwtSecret ||= crypto.randomBytes(48).toString('hex');
-  return localJwtSecret;
+  generatedJwtSecret ||= crypto.randomBytes(48).toString('hex');
+  return generatedJwtSecret;
 }
 
 function createToken(user) {

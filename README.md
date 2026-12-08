@@ -65,9 +65,9 @@ cp .env.example .env
 # Start a local MongoDB service, or set MONGODB_URI to your MongoDB Atlas URI.
 # Keep MongoDB's data directory on persistent storage; NavGuard requires MongoDB
 # and will not start if it cannot connect.
-# For local development, NavGuard generates a random signing secret in memory.
-# It changes on restart; set JWT_SECRET to a stable value of at least 32 bytes
-# in production (Render generates and persists one through render.yaml).
+# If JWT_SECRET is unset, NavGuard generates a random signing secret in memory.
+# It changes on restart; configure a stable value of at least 32 bytes for
+# production sessions (Render generates and persists one through render.yaml).
 
 # 3. Build the React frontend
 npm run build
@@ -102,10 +102,11 @@ builds the Vite frontend and serves it with the Express API.
 If you already created the Render web service without applying this Blueprint,
 the settings in `render.yaml` are not applied automatically. In the Render
 dashboard, open the service's **Environment** settings and add `JWT_SECRET`
-using Render's **Generate** option, then save and redeploy. Keep this value
-unchanged between deploys so existing sessions remain valid. A local `.env`
-file is ignored by Git and is not uploaded to Render; never commit the signing
-secret to the repository.
+using Render's **Generate** option, then save and redeploy to keep sessions
+valid across restarts. Without this setting, the service still starts but
+generates a new in-memory secret after each restart. A local `.env` file is
+ignored by Git and is not uploaded to Render; never commit the signing secret
+to the repository.
 
 Render supplies `PORT`; the service uses it automatically. Set `GEMINI_API_KEY`
 in the Render service's Environment settings only if you want server-configured
