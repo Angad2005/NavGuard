@@ -99,6 +99,14 @@ builds the Vite frontend and serves it with the Express API.
 4. Apply the Blueprint and wait for `/api/health` to report healthy. Open the
    service URL and register an account.
 
+If you already created the Render web service without applying this Blueprint,
+the settings in `render.yaml` are not applied automatically. In the Render
+dashboard, open the service's **Environment** settings and add `JWT_SECRET`
+using Render's **Generate** option, then save and redeploy. Keep this value
+unchanged between deploys so existing sessions remain valid. A local `.env`
+file is ignored by Git and is not uploaded to Render; never commit the signing
+secret to the repository.
+
 Render supplies `PORT`; the service uses it automatically. Set `GEMINI_API_KEY`
 in the Render service's Environment settings only if you want server-configured
 Gemini responses. The free Render plan can sleep when idle; upgrade the service
