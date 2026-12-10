@@ -10,3 +10,5 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+.jwt-secret
+navguard-phase1.patch

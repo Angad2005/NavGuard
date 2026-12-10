@@ -51,7 +51,7 @@ function getJwtSecret() {
 }
 
 function createToken(user) {
-  return jwt.sign({ sub: user.id }, getJwtSecret(), {
+  return jwt.sign({ sub: user.id, tv: user.tokenVersion || 0 }, getJwtSecret(), {
     algorithm: 'HS256',
     audience: JWT_AUDIENCE,
     expiresIn: TOKEN_TTL,
@@ -127,9 +127,13 @@ async function requireAuth(req, res, next) {
     ) {
       return res.status(401).json({ error: 'Your session is invalid. Please sign in again.' });
     }
-    const user = await User.findById(payload.sub).select('_id username email');
+    const user = await User.findById(payload.sub).select('_id username email tokenVersion');
     if (!user) {
       return res.status(401).json({ error: 'Your account is no longer available.' });
+    }
+    // Tokens and users from before this field existed both count as version 0.
+    if ((payload.tv || 0) !== (user.tokenVersion || 0)) {
+      return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
     }
     req.user = user;
     return next();

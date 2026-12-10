@@ -39,6 +39,18 @@ function cleanText(value, maxLength) {
   return value.trim().slice(0, maxLength);
 }
 
+// Returns an error message, or null when the password is acceptable.
+function getPasswordError(password) {
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+    return `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`;
+  }
+  // bcrypt silently ignores everything after the first 72 bytes.
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return 'Password must not exceed 72 UTF-8 bytes.';
+  }
+  return null;
+}
+
 module.exports = {
   MAX_JSON_BYTES,
   MAX_IMAGE_BYTES,
@@ -53,5 +65,6 @@ module.exports = {
   isPlainObject,
   parseCoordinate,
   normalizePoint,
-  cleanText
+  cleanText,
+  getPasswordError
 };

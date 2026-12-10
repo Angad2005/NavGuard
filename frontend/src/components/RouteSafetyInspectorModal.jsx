@@ -62,9 +62,9 @@ export function RouteSafetyInspectorModal({ isOpen, onClose, route, startName, e
       .join('\n');
 
     const gpxContent = `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="NaviGuard Safety Router" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="NavGuard Safety Router" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata>
-    <name>NaviGuard Route: ${startName || 'Start'} to ${endName || 'Destination'}</name>
+    <name>NavGuard Route: ${startName || 'Start'} to ${endName || 'Destination'}</name>
     <desc>Safety detour avoiding active road obstacles</desc>
     <time>${new Date().toISOString()}</time>
   </metadata>
@@ -116,7 +116,7 @@ export function RouteSafetyInspectorModal({ isOpen, onClose, route, startName, e
   };
 
   const handleCopySummary = () => {
-    const text = `NaviGuard Route Summary
+    const text = `NavGuard Route Summary
 Origin: ${startName || 'Start'}
 Destination: ${endName || 'End'}
 Distance: ${distanceKm} km

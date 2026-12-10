@@ -121,8 +121,9 @@ export function AuthProvider({ children }) {
     sessionError,
     login: (credentials) => authenticate('login', credentials),
     signup: (credentials) => authenticate('signup', credentials),
-    logout
-  }), [session, loading, sessionError, authenticate, logout]);
+    logout,
+    clearSession
+  }), [session, loading, sessionError, authenticate, logout, clearSession]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

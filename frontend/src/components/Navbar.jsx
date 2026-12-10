@@ -37,7 +37,7 @@ export function Navbar({ onOpenReport, onSelectTab, onOpenNavAI, weatherData, on
           <div>
             <div className="flex items-center gap-1.5">
               <span className="font-black text-sm tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-300 bg-clip-text text-transparent">
-                NaviGuard
+                NavGuard
               </span>
               <span className="px-1.5 py-0.2 rounded-md text-[9px] font-black bg-blue-500/20 text-blue-400 border border-blue-500/30 tracking-wider">
                 DEFENSE

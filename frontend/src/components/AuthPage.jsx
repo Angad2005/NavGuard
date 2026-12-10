@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-export function AuthPage({ sessionError = '' }) {
+export function AuthPage({ sessionError = '', onForgotPassword }) {
   const { login, signup } = useAuth();
   const [mode, setMode] = useState('login');
   const [username, setUsername] = useState('');
@@ -39,7 +39,7 @@ export function AuthPage({ sessionError = '' }) {
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 shadow-lg shadow-blue-600/30">
             <ShieldCheck className="h-8 w-8" />
           </div>
-          <h1 className="text-3xl font-black tracking-tight">NaviGuard</h1>
+          <h1 className="text-3xl font-black tracking-tight">NavGuard</h1>
           <p className="mt-2 text-sm text-slate-400">Your routes and hazard reports stay private to your account.</p>
         </div>
 
@@ -47,7 +47,7 @@ export function AuthPage({ sessionError = '' }) {
           <div className="mb-6">
             <h2 className="text-xl font-bold">{isSignup ? 'Create your account' : 'Welcome back'}</h2>
             <p className="mt-1 text-sm text-slate-400">
-              {isSignup ? 'Create an account to start planning safely.' : 'Sign in to access your private NaviGuard workspace.'}
+              {isSignup ? 'Create an account to start planning safely.' : 'Sign in to access your private NavGuard workspace.'}
             </p>
           </div>
 
@@ -85,7 +85,18 @@ export function AuthPage({ sessionError = '' }) {
             </label>
 
             <label className="block text-sm font-semibold text-slate-300">
-              Password
+              <span className="flex items-center justify-between gap-2">
+                <span>Password</span>
+                {!isSignup && onForgotPassword && (
+                  <button
+                    type="button"
+                    onClick={onForgotPassword}
+                    className="text-xs font-semibold text-blue-400 hover:text-blue-300"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </span>
               <span className="relative mt-2 block">
                 <input
                   type={showPassword ? 'text' : 'password'}
@@ -126,7 +137,7 @@ export function AuthPage({ sessionError = '' }) {
           </form>
 
           <p className="mt-6 text-center text-sm text-slate-400">
-            {isSignup ? 'Already have an account?' : 'New to NaviGuard?'}{' '}
+            {isSignup ? 'Already have an account?' : 'New to NavGuard?'}{' '}
             <button type="button" onClick={switchMode} className="font-bold text-blue-400 hover:text-blue-300">
               {isSignup ? 'Sign in' : 'Create an account'}
             </button>
