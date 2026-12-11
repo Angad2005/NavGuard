@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -11,7 +11,17 @@ export function AuthPage({ sessionError = '', onForgotPassword }) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(sessionError);
   const [submitting, setSubmitting] = useState(false);
+  const errorRef = useRef(null);
   const isSignup = mode === 'signup';
+
+  useEffect(() => {
+    if (!error) return;
+
+    errorRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'center',
+    });
+  }, [error]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -33,7 +43,7 @@ export function AuthPage({ sessionError = '', onForgotPassword }) {
   };
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-4 py-10">
+    <main className="min-h-screen bg-slate-950 text-slate-100 flex items-start justify-center px-4 py-10">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600 shadow-lg shadow-blue-600/30">
@@ -121,7 +131,7 @@ export function AuthPage({ sessionError = '', onForgotPassword }) {
             </label>
 
             {error && (
-              <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+              <p ref={errorRef} role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
                 {error}
               </p>
             )}
