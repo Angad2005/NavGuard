@@ -86,34 +86,9 @@ Session tokens use HS256, the NavGuard issuer and audience, and expire after 24
 hours. After upgrading, sign in again once; previous browser-stored tokens are
 not accepted. Saved routes remain local to the account.
 
-### Deploying on Render
+### Deployed on Render
 
-The root [`render.yaml`](./render.yaml) defines a single Node web service that
-builds the Vite frontend and serves it with the Express API.
-
-1. Push this repository to GitHub or GitLab.
-2. In Render, choose **New → Blueprint**, connect the repository, and select the
-   branch containing `render.yaml`.
-3. Provide `MONGODB_URI` when prompted. Use a MongoDB Atlas database and keep
-   the URI private; Render generates a persistent `JWT_SECRET` for the service.
-4. Apply the Blueprint and wait for `/api/health` to report healthy. Open the
-   service URL and register an account.
-
-If you already created the Render web service without applying this Blueprint,
-the settings in `render.yaml` are not applied automatically. In the Render
-dashboard, open the service's **Environment** settings and add `JWT_SECRET`
-using Render's **Generate** option, then save and redeploy to keep sessions
-valid across restarts. Without this setting, the service still starts but
-generates a new in-memory secret after each restart. A local `.env` file is
-ignored by Git and is not uploaded to Render; never commit the signing secret
-to the repository.
-
-Render supplies `PORT`; the service uses it automatically. Set `GEMINI_API_KEY`
-in the Render service's Environment settings only if you want server-configured
-Gemini responses. The free Render plan can sleep when idle; upgrade the service
-plan if you need it to remain continuously available. In Atlas, allow the
-service's outbound IP addresses shown by Render rather than opening database
-access to every IP.
+https://navguard-4nt5.onrender.com
 
 ### Development Mode
 
